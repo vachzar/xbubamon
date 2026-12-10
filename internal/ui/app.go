@@ -1,0 +1,307 @@
+// Package ui builds the tray icon, its menu and the windows it opens.
+package ui
+
+import (
+	"fmt"
+	"log"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/lxn/walk"
+
+	"github.com/vachzar/xbubamon/internal/bt"
+	"github.com/vachzar/xbubamon/internal/icon"
+	"github.com/vachzar/xbubamon/internal/notify"
+	"github.com/vachzar/xbubamon/internal/settings"
+)
+
+const (
+	// Version is the released application version.
+	Version = "0.1.0"
+	// AppName is the name shown in window titles.
+	AppName = "XBubamon v" + Version
+	// Copyright is shown in the info and about windows.
+	Copyright = "Copyright (C) 2026 by JARxAI"
+
+	refreshInterval = 60 * time.Second
+
+	// disconnectedKey is the icon cache slot used when no device is shown.
+	disconnectedKey = -1
+)
+
+// App owns the tray icon and keeps the battery state up to date.
+type App struct {
+	mw       *walk.MainWindow
+	ni       *walk.NotifyIcon
+	settings *settings.Store
+	notifier *notify.Manager
+	logo     []byte
+
+	// refreshing makes sure only one scan runs at a time; callers that arrive
+	// during a scan return immediately instead of queueing up.
+	refreshing atomic.Bool
+
+	stateMu sync.Mutex
+	devices []bt.Device
+	display *bt.Device
+
+	// icons is keyed by battery level. Reusing *walk.Icon values keeps walk's
+	// global icon cache bounded, since it never evicts entries.
+	iconsMu   sync.Mutex
+	icons     map[int]*walk.Icon
+	dialogsMu sync.Mutex
+	dialogs   map[string]bool
+}
+
+// New creates the tray icon, performs the first scan and starts the poller.
+func New(mw *walk.MainWindow, store *settings.Store, logo []byte) (*App, error) {
+	ni, err := walk.NewNotifyIcon(mw)
+	if err != nil {
+		return nil, err
+	}
+
+	a := &App{
+		mw:       mw,
+		ni:       ni,
+		settings: store,
+		notifier: notify.New(store),
+		logo:     logo,
+		icons:    make(map[int]*walk.Icon),
+		dialogs:  make(map[string]bool),
+	}
+
+	if err := a.buildMenu(); err != nil {
+		ni.Dispose()
+		return nil, err
+	}
+
+	a.refreshSync()
+
+	if err := ni.SetVisible(true); err != nil {
+		ni.Dispose()
+		return nil, err
+	}
+
+	go a.poll()
+
+	return a, nil
+}
+
+func (a *App) poll() {
+	ticker := time.NewTicker(refreshInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.Refresh()
+	}
+}
+
+// Refresh rescans in the background. Concurrent calls are dropped.
+func (a *App) Refresh() {
+	if !a.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer a.refreshing.Store(false)
+		a.refreshSync()
+	}()
+}
+
+func (a *App) refreshSync() {
+	devices, err := bt.ScanAudio()
+	if err != nil {
+		log.Printf("scan audio devices: %v", err)
+		return
+	}
+	log.Printf("found %d audio devices", len(devices))
+
+	display := a.pickDisplay(devices)
+
+	a.stateMu.Lock()
+	a.devices = devices
+	a.display = display
+	a.stateMu.Unlock()
+
+	for i := range devices {
+		battery := devices[i].Battery
+		if battery == nil {
+			continue
+		}
+		if a.notifier.Check(devices[i].Name, *battery) {
+			a.notifyLowBattery(devices[i].Name, *battery)
+		}
+	}
+	a.notifier.Cleanup(100)
+
+	a.applyTray()
+}
+
+// pickDisplay chooses the device whose level the tray icon shows. It mirrors the
+// preference order of the original app and persists the first device it finds
+// when the user has not pinned anything yet.
+func (a *App) pickDisplay(devices []bt.Device) *bt.Device {
+	visible := a.settings.VisibleDevices()
+
+	if len(visible) > 0 {
+		if d := bestDevice(devices, func(d bt.Device) bool { return contains(visible, d.Name) }); d != nil {
+			return d
+		}
+		return bestDevice(devices, func(bt.Device) bool { return true })
+	}
+
+	display := bestDevice(devices, func(bt.Device) bool { return true })
+	if display == nil {
+		return nil
+	}
+	if err := a.settings.SetVisibleDevices([]string{display.Name}); err != nil {
+		log.Printf("save visible devices: %v", err)
+	}
+	return display
+}
+
+// bestDevice returns the first device of the allowed set that reports a level,
+// preferring a connected one over a device whose level may be stale.
+func bestDevice(devices []bt.Device, allowed func(bt.Device) bool) *bt.Device {
+	var fallback *bt.Device
+	for i := range devices {
+		if devices[i].Battery == nil || !allowed(devices[i]) {
+			continue
+		}
+		if devices[i].Connected {
+			return &devices[i]
+		}
+		if fallback == nil {
+			fallback = &devices[i]
+		}
+	}
+	return fallback
+}
+
+func (a *App) applyTray() {
+	a.stateMu.Lock()
+	display := a.display
+	var battery *int
+	tooltip := "No device"
+	if display != nil {
+		battery = display.Battery
+		if battery != nil {
+			tooltip = fmt.Sprintf("%s | %d%%", display.Name, *battery)
+		} else {
+			tooltip = display.Name + " | ?%"
+		}
+	}
+	a.stateMu.Unlock()
+
+	ic := a.iconFor(battery)
+
+	a.mw.Synchronize(func() {
+		if ic != nil {
+			if err := a.ni.SetIcon(ic); err != nil {
+				log.Printf("set tray icon: %v", err)
+			}
+		}
+		if err := a.ni.SetToolTip(tooltip); err != nil {
+			log.Printf("set tray tooltip: %v", err)
+		}
+	})
+}
+
+func (a *App) iconFor(battery *int) *walk.Icon {
+	key := disconnectedKey
+	if battery != nil {
+		key = *battery
+	}
+
+	a.iconsMu.Lock()
+	defer a.iconsMu.Unlock()
+
+	if ic, ok := a.icons[key]; ok {
+		return ic
+	}
+	ic, err := walk.NewIconFromImageForDPI(icon.Render(battery), 96)
+	if err != nil {
+		log.Printf("render tray icon: %v", err)
+		return nil
+	}
+	a.icons[key] = ic
+	return ic
+}
+
+func (a *App) buildMenu() error {
+	menu := a.ni.ContextMenu()
+
+	item := func(text string, handler func()) error {
+		action := walk.NewAction()
+		if err := action.SetText(text); err != nil {
+			return err
+		}
+		if handler != nil {
+			action.Triggered().Attach(handler)
+		}
+		return menu.Actions().Add(action)
+	}
+
+	if err := item("&Refresh", a.Refresh); err != nil {
+		return err
+	}
+	if err := item("Show &Info", a.showInfo); err != nil {
+		return err
+	}
+	if err := menu.Actions().Add(walk.NewSeparatorAction()); err != nil {
+		return err
+	}
+	if err := item("&Settings...", a.showSettings); err != nil {
+		return err
+	}
+	if err := item("&About", a.showAbout); err != nil {
+		return err
+	}
+	if err := menu.Actions().Add(walk.NewSeparatorAction()); err != nil {
+		return err
+	}
+	return item("&Quit", a.quit)
+}
+
+func (a *App) quit() {
+	if err := a.ni.SetVisible(false); err != nil {
+		log.Printf("hide tray icon: %v", err)
+	}
+	if err := a.ni.Dispose(); err != nil {
+		log.Printf("dispose tray icon: %v", err)
+	}
+	walk.App().Exit(0)
+}
+
+// acquireDialog serialises the popup windows so a second click does not open a
+// duplicate.
+func (a *App) acquireDialog(name string) bool {
+	a.dialogsMu.Lock()
+	defer a.dialogsMu.Unlock()
+	if a.dialogs[name] {
+		return false
+	}
+	a.dialogs[name] = true
+	return true
+}
+
+func (a *App) releaseDialog(name string) {
+	a.dialogsMu.Lock()
+	defer a.dialogsMu.Unlock()
+	delete(a.dialogs, name)
+}
+
+// foreground brings a freshly shown window to the front, which it otherwise
+// would not be because its owner is the hidden tray host window.
+func foreground(w walk.Window) {
+	win := w.Handle()
+	setForeground(win)
+}
+
+func contains(values []string, value string) bool {
+	for _, v := range values {
+		if v == value {
+			return true
+		}
+	}
+	return false
+}

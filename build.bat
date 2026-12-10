@@ -1,34 +1,43 @@
 @echo off
+setlocal
 echo ========================================
-echo   BT Battery Monitor - Build Script
+echo   XBubamon - Build Script
 echo   Copyright (C) 2026 by JARxAI
 echo ========================================
 echo.
 
-REM Check Python
-python --version >nul 2>&1
+cd /d "%~dp0"
+
+where go >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Python not found!
-    echo Please install Python 3.8+ from python.org
+    echo [ERROR] Go not found in PATH!
+    echo Please install Go 1.22+ from https://go.dev/dl/
     pause
     exit /b 1
 )
 
-REM Install dependencies
-echo [1/3] Installing dependencies...
-pip install -r requirements.txt --quiet
+set GOOS=windows
+set GOARCH=amd64
+set CGO_ENABLED=0
+
+REM The comctl32 v6 manifest is required: without it the tray icon fails to
+REM initialise. rsrc.syso is committed, so an offline build still works.
+echo [1/3] Generating resource section (icon + manifest)...
+go run github.com/akavel/rsrc@latest -manifest app.manifest -ico icon.ico -o rsrc.syso -arch amd64
 if errorlevel 1 (
-    echo [ERROR] Failed to install dependencies!
-    pause
-    exit /b 1
+    if exist rsrc.syso (
+        echo       [WARN] Could not refresh rsrc.syso, keeping the committed copy.
+    ) else (
+        echo [ERROR] Failed to generate rsrc.syso!
+        pause
+        exit /b 1
+    )
 )
 echo       Done!
 
-REM Build EXE
-echo [2/3] Building EXE...
-for /f %%i in ('powershell -NoProfile -Command "(Get-Date).ToString(\"yyyyMMddHHmm\")"') do set "BUILD_TS=%%i"
-set "APP_NAME=XBubamon-%BUILD_TS%"
-pyinstaller --onefile --windowed --icon=icon.ico --add-data "icon.ico;." --add-data "icon.png;." --add-data "logo.png;." --name "%APP_NAME%" bluetooth_battery_monitor.py
+echo [2/3] Building XBubamon.exe...
+if not exist dist mkdir dist
+go build -trimpath -ldflags "-H windowsgui -s -w" -o dist\XBubamon.exe .
 if errorlevel 1 (
     echo [ERROR] Build failed!
     pause
@@ -36,11 +45,10 @@ if errorlevel 1 (
 )
 echo       Done!
 
-REM Show result
 echo [3/3] Build complete!
 echo.
 echo ========================================
-echo   EXE location: dist\%APP_NAME%.exe
+echo   EXE location: dist\XBubamon.exe
 echo ========================================
 echo.
 pause

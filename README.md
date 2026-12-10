@@ -1,8 +1,8 @@
 # 🔋 XBubamon
+
 ![XBubamon Logo](logo.png)
 
 > Bluetooth Speaker Battery Monitor for Windows System Tray
-
 
 ---
 
@@ -13,7 +13,7 @@
 - Multi-device display with user selection
 - Battery notifications at configurable thresholds
 - Auto-refresh every 60 seconds
-- Lightweight - no heavy GUI, just system tray icon
+- Lightweight: a single ~5 MB native executable, no runtime to install
 
 ## Supported Devices
 
@@ -25,59 +25,75 @@
 ## Requirements
 
 - Windows 10/11
-- Python 3.8+ (for running from source)
 - Bluetooth adapter
 - Paired Bluetooth speaker/headphone
+- Go 1.22+ (only to build from source)
 
 ## Quick Start
 
-### Run from Source
+### Build from Source
 
-```bash
-# Install dependencies
-pip install pystray pillow
-
-# Run
-python bluetooth_battery_monitor.py
+```bat
+build.bat
 ```
 
-### Build to EXE
+The script regenerates `rsrc.syso` (icon + manifest), then writes `dist\XBubamon.exe`.
 
-```bash
-# Install PyInstaller
-pip install pyinstaller
+### Manual Build
 
-# Build
-pyinstaller --onefile --windowed --icon=icon.ico --name "BT Battery" bluetooth_battery_monitor.py
-
-# EXE is in dist/ folder
-dist/BT Battery.exe
+```bat
+go build -trimpath -ldflags "-H windowsgui -s -w" -o dist\XBubamon.exe .
 ```
 
-### Using build.bat
+Run it with `dist\XBubamon.exe`. For a console-backed run while debugging, drop
+`-H windowsgui` and use `go run .`.
 
-```bash
-# Double-click build.bat
-# EXE will be created in dist/ folder
+`rsrc.syso` is committed so the build works offline. To regenerate it after
+editing `app.manifest` or `icon.ico`:
+
+```bat
+go run github.com/akavel/rsrc@latest -manifest app.manifest -ico icon.ico -o rsrc.syso -arch amd64
+```
+
+The embedded manifest is not optional: it requests comctl32 v6, without which the
+tray icon cannot be created.
+
+### Tests
+
+```bat
+go test ./...
 ```
 
 ## How It Works
 
+### Direct Windows API Access
+
+There is no PowerShell, WMI or registry scraping involved. The app calls
+`SetupAPI` (`SetupDiGetClassDevs`, `SetupDiGetDeviceProperty`) and `CfgMgr32`
+directly through `syscall`, so a full scan takes a few milliseconds instead of
+several seconds.
+
 ### Connection Detection
 
-Uses Windows property `{83DA6326-97A6-4088-9453-A1923F573B29} 15` to check if device is actually connected. Returns `True` when connected, `False` when disconnected.
+Uses the Windows device property `{83DA6326-97A6-4088-9453-A1923F573B29} 15`.
+The flag is only present on the top level `BTHENUM\DEV_<MAC>` node, so all
+sibling nodes that share a base name (`Play 2`, `Play 2 Avrcp Transport`,
+`Play 2 Hands-Free AG`) are treated as one device.
 
 ### Battery Reading
 
-Uses Windows property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2` to read battery level (0-100%).
+Uses the Windows device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`,
+published on the `<name> Hands-Free AG` node and read as `DEVPROP_TYPE_BYTE`
+(0-100%).
 
 ### Detection Flow
 
 ```
-1. Scan all Bluetooth devices with audio profile
-2. Check connection status via property {83DA6326...}
-3. If connected → read battery level
-4. Display in system tray
+1. Enumerate present BTHENUM device nodes
+2. Keep the ones without a device problem code (equivalent to -Status OK)
+3. Group them by base name
+4. Read the battery level and the connected flag per group
+5. Prefer a connected device, then display it in the system tray
 ```
 
 ## System Tray Icon
@@ -108,38 +124,38 @@ Uses Windows property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2` to read battery
 
 ### Device Selection
 
-Open Settings to see all connected Bluetooth devices. Check/uncheck devices to show in tray.
+Open Settings to see the detected Bluetooth devices, with a green dot for the
+connected ones. Check/uncheck devices to show in tray; the first checked device
+that reports a battery level wins. "Show disconnected devices" reveals the rest.
 
 ### Notifications
 
-Battery notifications appear when level reaches:
-- 50% (default)
-- 40%
-- 30%
-- 20%
-- 10%
-
-Notifications only appear once per threshold until battery drops further.
+Battery notifications appear when the level drops to a threshold
+(`30`, `20`, `10` by default). Each threshold fires once and is re-armed when the
+battery charges back above it.
 
 ## Configuration
 
-Settings are saved in `settings.json`:
+Settings and the log live in `%APPDATA%\BT Battery\`:
 
 ```json
 {
   "visible_devices": ["Play 2 Avrcp Transport"],
   "notifications_enabled": true,
-  "notification_thresholds": [50, 40, 30, 20, 10]
+  "notification_thresholds": [30, 20, 10]
 }
 ```
 
+`xbubamon.log` in the same folder holds the scan log, which is the first place to
+look when something misbehaves.
+
 ## Troubleshooting
 
-### "No audio device" / Icon not showing
+### "No device" / Icon not showing
 
 1. Make sure speaker/headphone is **paired** and **connected**
 2. Check **Settings > Bluetooth & devices** - device must be active
-3. Run as **Administrator** if needed
+3. Check `%APPDATA%\BT Battery\xbubamon.log`
 
 ### Battery not showing (shows "?")
 
@@ -150,42 +166,36 @@ Settings are saved in `settings.json`:
    Restart-Service bthserv
    ```
 
-### App slow on startup
-
-- Normal to take ~5-7 seconds for initial scan
-- This is due to PowerShell querying Windows API
-- Subsequent refreshes are faster
-
 ### Notifications not appearing
 
 1. Check Windows notification settings
-2. Make sure notifications are enabled in app settings
-3. Restart app after changing settings
+2. Make sure notifications are enabled in the app settings
 
 ## Tech Stack
 
-- **Python 3.10+**
-- **pystray** - System tray icon
-- **Pillow (PIL)** - Icon image generation
-- **PowerShell** - Windows API queries
-- **WMI/PnP** - Device detection
+- **Go 1.22+** (CGO disabled, single static binary)
+- **lxn/walk** - Win32 GUI and tray icon
+- **golang.org/x/sys** - Win32 API bindings
+- **SetupAPI / CfgMgr32** - Bluetooth device enumeration and properties
 
 ## Project Structure
 
 ```
 bluetooth_battery_monitor/
-├── bluetooth_battery_monitor.py   # Main script
-├── icon.png                       # App icon (PNG)
-├── icon.ico                       # App icon (ICO)
-├── logo.png                       # Logo
-├── settings.json                  # User settings
-├── README.md                      # This file
-├── build.bat                      # Build script
-├── .gitignore                     # Git ignore rules
-└── docs/
-    ├── plan.md                    # Feature plan
-    ├── analysis.md                # Request analysis
-    └── story.md                   # Development story
+├── main.go                        # Entry point, logging, tray bootstrap
+├── internal/
+│   ├── bt/                        # SetupAPI enumeration and battery scan
+│   ├── icon/                      # GDI tray icon renderer
+│   ├── notify/                    # Threshold notification state machine
+│   ├── settings/                  # %APPDATA% JSON store
+│   └── ui/                        # Tray icon, menu, Info/Settings/About, toast
+├── app.manifest                   # comctl32 v6 + DPI awareness
+├── rsrc.syso                      # Generated resources (manifest + icon)
+├── build.bat                      # Build script -> dist\XBubamon.exe
+├── icon.ico / icon.png / logo.png # App artwork
+├── go.mod / go.sum
+├── README.md
+└── .gitignore
 ```
 
 ## Version History
@@ -199,6 +209,7 @@ bluetooth_battery_monitor/
 - Multi-device support
 - Battery notifications
 - Custom dragon icon
+- Rewritten in Go: native Win32 API access, ~4 MB executable, instant scans
 
 ## Author
 
@@ -212,7 +223,7 @@ MIT License
 
 ---
 
-Made with Python and Bluetooth magic.
+Made with Go and Bluetooth magic.
 
 ## Tips
 
@@ -233,8 +244,7 @@ Made with Python and Bluetooth magic.
 
 ```powershell
 # Add to registry (run as admin)
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "BT Battery" /d "C:\Path\To\BT Battery.exe" /f
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "XBubamon" /d "C:\Path\To\XBubamon.exe" /f
 ```
 
 ---
-
