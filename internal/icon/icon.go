@@ -305,7 +305,9 @@ func drawBattery(c *canvas, battery int) {
 	case level > 30:
 		col = colYellow
 	}
-	height := 52 * level / 100
+	// 48 = the inner height of the body, so a full battery never paints over the
+	// top outline. Same value as the original Pillow renderer.
+	height := 48 * level / 100
 	if height > 0 {
 		c.fillRect(8, 56-int32(height), 56, 56, col)
 	}

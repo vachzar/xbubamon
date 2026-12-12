@@ -103,8 +103,8 @@ published on the `<name> Hands-Free AG` node and read as `DEVPROP_TYPE_BYTE`
 | Icon | Description |
 |------|-------------|
 | Green battery (>60%) | Battery full |
-| Yellow battery (30-60%) | Battery medium |
-| Red battery (<30%) | Battery low |
+| Yellow battery (31-60%) | Battery medium |
+| Red battery (30% and below) | Battery low |
 
 ### Disconnected State
 
@@ -132,7 +132,8 @@ that reports a battery level wins. "Show disconnected devices" reveals the rest.
 
 Battery notifications appear when the level drops to a threshold
 (`30`, `20`, `10` by default). Each threshold fires once and is re-armed when the
-battery charges back above it.
+battery charges back above it. Uncheck **Show low battery notifications** in the
+settings window to turn them off completely.
 
 ## Configuration
 

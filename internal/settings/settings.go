@@ -99,6 +99,19 @@ func (s *Store) NotificationsEnabled() bool {
 	return s.data.NotificationsEnabled
 }
 
+// SetNotificationsEnabled turns low-battery notifications on or off and saves
+// the file.
+func (s *Store) SetNotificationsEnabled(enabled bool) error {
+	s.mu.Lock()
+	s.data.NotificationsEnabled = enabled
+	payload, err := s.marshalLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.write(payload)
+}
+
 // Thresholds returns the ascending-importance battery thresholds.
 func (s *Store) Thresholds() []int {
 	s.mu.Lock()

@@ -21,7 +21,7 @@ func (a *App) notifyLowBattery(deviceName string, battery int) {
 }
 
 func (a *App) showToast(title, message string) {
-	dlg, err := walk.NewDialog(a.mw)
+	dlg, err := walk.NewDialog(nil) // unowned, see buildInfo in dialogs.go
 	if err != nil {
 		log.Printf("create notification: %v", err)
 		return

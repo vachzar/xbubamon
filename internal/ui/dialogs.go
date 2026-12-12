@@ -66,7 +66,11 @@ func (a *App) showInfo() {
 }
 
 func (a *App) buildInfo(text string) {
-	dlg, err := walk.NewDialog(a.mw)
+	// Popups are created without an owner on purpose. walk re-enables and shows
+	// the owner when a dialog closes, and the owner here would be the hidden
+	// message-loop host: showing it gives the user a blank window whose close
+	// button kills the message loop and with it the tray icon.
+	dlg, err := walk.NewDialog(nil)
 	if err != nil {
 		log.Printf("create info window: %v", err)
 		a.releaseDialog("info")
@@ -117,7 +121,7 @@ func (a *App) showAbout() {
 }
 
 func (a *App) buildAbout() {
-	dlg, err := walk.NewDialogWithFixedSize(a.mw)
+	dlg, err := walk.NewDialogWithFixedSize(nil) // unowned, see buildInfo
 	if err != nil {
 		log.Printf("create about window: %v", err)
 		a.releaseDialog("about")
@@ -206,7 +210,7 @@ func (a *App) showSettings() {
 }
 
 func (a *App) buildSettings() {
-	dlg, err := walk.NewDialog(a.mw)
+	dlg, err := walk.NewDialog(nil) // unowned, see buildInfo
 	if err != nil {
 		log.Printf("create settings window: %v", err)
 		a.releaseDialog("settings")
@@ -279,6 +283,20 @@ func (a *App) buildSettings() {
 			log.Printf("settings list layout: %v", err)
 		}
 		_ = vbox.SetStretchFactor(sv, 1)
+	}
+
+	if l, err := walk.NewLabel(dlg); err == nil {
+		_ = l.SetText("Notifications")
+		if f, err := walk.NewFont("Arial", 12, walk.FontBold); err == nil {
+			l.SetFont(f)
+		}
+	}
+
+	var notifyBox *walk.CheckBox
+	if cb, err := walk.NewCheckBox(dlg); err == nil {
+		notifyBox = cb
+		cb.SetText("Show low battery notifications")
+		cb.SetChecked(a.settings.NotificationsEnabled())
 	}
 
 	var saveBtn *walk.PushButton
@@ -394,6 +412,11 @@ func (a *App) buildSettings() {
 			}
 			if err := a.settings.SetVisibleDevices(selected); err != nil {
 				log.Printf("save visible devices: %v", err)
+			}
+			if notifyBox != nil {
+				if err := a.settings.SetNotificationsEnabled(notifyBox.Checked()); err != nil {
+					log.Printf("save notifications setting: %v", err)
+				}
 			}
 			dlg.Close(0)
 			a.Refresh()

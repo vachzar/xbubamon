@@ -32,6 +32,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("create hidden window: %v", err)
 	}
+	// The tray icon lives on this window, and walk's message loop ends as soon as
+	// the window is disposed. Nothing of it is ever shown, so a close request can
+	// only be a mistake; Quit exits through walk.App().Exit instead.
+	mw.Closing().Attach(func(canceled *bool, reason walk.CloseReason) {
+		*canceled = true
+	})
 
 	if _, err := ui.New(mw, store, logo); err != nil {
 		log.Fatalf("start tray icon: %v", err)

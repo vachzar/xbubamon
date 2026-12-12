@@ -243,7 +243,12 @@ func decodeNumber(propType uint32, data []byte) (int, bool) {
 			return 0, false
 		}
 		return int(data[0]), true
-	case devPropTypeInt16, devPropTypeUint16:
+	case devPropTypeInt16:
+		if len(data) < 2 {
+			return 0, false
+		}
+		return int(*(*int16)(unsafe.Pointer(&data[0]))), true
+	case devPropTypeUint16:
 		if len(data) < 2 {
 			return 0, false
 		}
@@ -259,6 +264,9 @@ func decodeNumber(propType uint32, data []byte) (int, bool) {
 		}
 		return int(*(*uint64)(unsafe.Pointer(&data[0]))), true
 	case devPropTypeString:
+		if len(data) < 2 {
+			return 0, false
+		}
 		s := syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(&data[0])), len(data)/2))
 		v, err := strconv.Atoi(strings.TrimSpace(s))
 		return v, err == nil
