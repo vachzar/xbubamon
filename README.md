@@ -115,9 +115,9 @@ published on the `<name> Hands-Free AG` node and read as `DEVPROP_TYPE_BYTE`
 ## Menu Options
 
 - **Refresh** - Rescan devices
-- **Show Info** - Display device details and battery
+- **Devices** - Show the detected devices, their battery levels and when they were last scanned
 - **Settings** - Select which devices to display
-- **About** - Application info
+- **About** - Application name, version and copyright
 - **Quit** - Exit application
 
 ## Settings
@@ -189,7 +189,7 @@ bluetooth_battery_monitor/
 │   ├── icon/                      # GDI tray icon renderer
 │   ├── notify/                    # Threshold notification state machine
 │   ├── settings/                  # %APPDATA% JSON store
-│   └── ui/                        # Tray icon, menu, Info/Settings/About, toast
+│   └── ui/                        # Tray icon, menu, Devices/Settings/About, toast
 ├── app.manifest                   # comctl32 v6 + DPI awareness
 ├── rsrc.syso                      # Generated resources (manifest + icon)
 ├── build.bat                      # Build script -> dist\XBubamon.exe

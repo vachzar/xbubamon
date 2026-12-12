@@ -9,6 +9,7 @@ import (
 	"log"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/lxn/walk"
 
@@ -31,82 +32,130 @@ func addVSpacer(layout *walk.BoxLayout, parent walk.Container) {
 	}
 }
 
+// addCloseRow appends a right aligned Close button that closes dlg. The simple
+// message windows would otherwise each rebuild the same button row.
+func addCloseRow(dlg *walk.Dialog) {
+	buttons, err := walk.NewComposite(dlg)
+	if err != nil {
+		log.Printf("dialog buttons: %v", err)
+		return
+	}
+
+	hbox := walk.NewHBoxLayout()
+	if err := buttons.SetLayout(hbox); err != nil {
+		log.Printf("dialog buttons layout: %v", err)
+		return
+	}
+	addHSpacer(hbox, buttons)
+
+	closeBtn, err := walk.NewPushButton(buttons)
+	if err != nil {
+		log.Printf("dialog close button: %v", err)
+		return
+	}
+	closeBtn.SetText("Close")
+	closeBtn.Clicked().Attach(func() { dlg.Close(0) })
+}
+
+// setDialogMinSize makes a dialog at least size big, in 1/96 inch units.
+//
+// It has to happen before the window is shown: walk's Dialog.Show ignores a
+// size set with SetSize and instead sizes the window from the minimum size hint
+// of its layout, which for a lone text edit or a small stack of labels is only
+// a fraction of what the content needs. Raising the minimum is what keeps the
+// window readable, and it also stops the user from shrinking it back down.
+func setDialogMinSize(dlg *walk.Dialog, size walk.Size) {
+	if err := dlg.SetMinMaxSize(size, walk.Size{}); err != nil {
+		log.Printf("set window minimum size: %v", err)
+	}
+}
+
 // deviceRow is one selectable line in the settings window.
 type deviceRow struct {
 	name string
 	box  *walk.CheckBox
 }
 
-// showInfo lists the devices of the last scan.
-func (a *App) showInfo() {
+// showDevices opens the report of the devices found by the last scan.
+func (a *App) showDevices() {
 	a.stateMu.Lock()
 	devices := append([]bt.Device(nil), a.devices...)
+	updated := a.lastScan
 	a.stateMu.Unlock()
 
-	lines := []string{"=== " + AppName + " ===", ""}
-	if len(devices) == 0 {
-		lines = append(lines, "No devices found")
-	} else {
-		lines = append(lines, "Connected Devices:", "")
-		for _, d := range devices {
-			battery := "N/A"
-			if d.Battery != nil {
-				battery = fmt.Sprintf("%d%%", *d.Battery)
-			}
-			lines = append(lines, fmt.Sprintf("  %s: %s", d.Name, battery))
-		}
-	}
-	lines = append(lines, "", Copyright)
-	text := strings.Join(lines, "\n")
-
-	if !a.acquireDialog("info") {
+	if !a.acquireDialog("devices") {
 		return
 	}
-	a.mw.Synchronize(func() { a.buildInfo(text) })
+	a.mw.Synchronize(func() { a.buildDevices(deviceReport(devices, updated)) })
 }
 
-func (a *App) buildInfo(text string) {
+// deviceReport lists the devices and their battery level. It deliberately holds
+// no application identity: that belongs to the about window.
+func deviceReport(devices []bt.Device, updated time.Time) string {
+	if len(devices) == 0 {
+		return "No devices found."
+	}
+
+	noun := "devices"
+	if len(devices) == 1 {
+		noun = "device"
+	}
+	header := fmt.Sprintf("%d %s", len(devices), noun)
+	if !updated.IsZero() {
+		header += ", updated " + updated.Format("15:04:05")
+	}
+
+	lines := []string{header, ""}
+	for _, d := range devices {
+		level := "N/A"
+		if d.Battery != nil {
+			level = fmt.Sprintf("%d%%", *d.Battery)
+		}
+		line := fmt.Sprintf("  %s: %s", d.Name, level)
+		if !d.Connected {
+			line += "  (not connected)"
+		}
+		lines = append(lines, line)
+	}
+
+	// A Windows edit control only starts a new line at a CR LF pair; a lone LF
+	// is swallowed, which would flatten the report into one paragraph.
+	return strings.Join(lines, "\r\n")
+}
+
+func (a *App) buildDevices(report string) {
 	// Popups are created without an owner on purpose. walk re-enables and shows
 	// the owner when a dialog closes, and the owner here would be the hidden
 	// message-loop host: showing it gives the user a blank window whose close
 	// button kills the message loop and with it the tray icon.
 	dlg, err := walk.NewDialog(nil)
 	if err != nil {
-		log.Printf("create info window: %v", err)
-		a.releaseDialog("info")
+		log.Printf("create devices window: %v", err)
+		a.releaseDialog("devices")
 		return
 	}
-	dlg.SetTitle(AppName + " - Info")
-	dlg.SetSize(walk.Size{Width: 560, Height: 380})
-	dlg.Closing().Attach(func(*bool, walk.CloseReason) { a.releaseDialog("info") })
+	dlg.SetTitle("Devices - " + AppName)
+	setWindowIcon(dlg)
+	setDialogMinSize(dlg, walk.Size{Width: 560, Height: 420})
+	dlg.Closing().Attach(func(*bool, walk.CloseReason) { a.releaseDialog("devices") })
 
 	vbox := walk.NewVBoxLayout()
 	if err := dlg.SetLayout(vbox); err != nil {
-		log.Printf("info layout: %v", err)
+		log.Printf("devices layout: %v", err)
 	}
 
 	if edit, err := walk.NewTextEdit(dlg); err != nil {
-		log.Printf("info text: %v", err)
+		log.Printf("devices text: %v", err)
 	} else {
 		_ = edit.SetReadOnly(true)
-		_ = edit.SetText(text)
+		_ = edit.SetText(report)
 		if f, err := walk.NewFont("Consolas", 10, 0); err == nil {
 			edit.SetFont(f)
 		}
 		_ = vbox.SetStretchFactor(edit, 1)
 	}
 
-	if buttons, err := walk.NewComposite(dlg); err != nil {
-		log.Printf("info buttons: %v", err)
-	} else {
-		hbox := walk.NewHBoxLayout()
-		_ = buttons.SetLayout(hbox)
-		addHSpacer(hbox, buttons)
-		if closeBtn, err := walk.NewPushButton(buttons); err == nil {
-			closeBtn.SetText("Close")
-			closeBtn.Clicked().Attach(func() { dlg.Close(0) })
-		}
-	}
+	addCloseRow(dlg)
 
 	dlg.Show()
 	foreground(dlg)
@@ -121,25 +170,31 @@ func (a *App) showAbout() {
 }
 
 func (a *App) buildAbout() {
-	dlg, err := walk.NewDialogWithFixedSize(nil) // unowned, see buildInfo
+	dlg, err := walk.NewDialogWithFixedSize(nil) // unowned, see buildDevices
 	if err != nil {
 		log.Printf("create about window: %v", err)
 		a.releaseDialog("about")
 		return
 	}
 	dlg.SetTitle("About")
-	dlg.SetSize(walk.Size{Width: 300, Height: 250})
+	setWindowIcon(dlg)
+	setDialogMinSize(dlg, walk.Size{Width: 360, Height: 360})
 	dlg.Closing().Attach(func(*bool, walk.CloseReason) { a.releaseDialog("about") })
 
-	if err := dlg.SetLayout(walk.NewVBoxLayout()); err != nil {
+	vbox := walk.NewVBoxLayout()
+	if err := dlg.SetLayout(vbox); err != nil {
 		log.Printf("about layout: %v", err)
 	}
 
-	if bmp := a.logoBitmap(); bmp != nil {
+	// The logo is pre-scaled instead of being handed to the image view at its
+	// original 400x400 pixels: in ideal mode the view draws the image at its
+	// natural size, so the full size logo used to be cropped to its top left
+	// corner.
+	const logoEdge = 160
+	if bmp := a.logoBitmap(logoEdge); bmp != nil {
 		if iv, err := walk.NewImageView(dlg); err == nil {
 			_ = iv.SetImage(bmp)
 			iv.SetMode(walk.ImageViewModeIdeal)
-			_ = iv.SetMinMaxSize(walk.Size{Width: 128, Height: 128}, walk.Size{Width: 128, Height: 128})
 		}
 	}
 
@@ -163,23 +218,18 @@ func (a *App) buildAbout() {
 		}
 	}
 
-	if buttons, err := walk.NewComposite(dlg); err != nil {
-		log.Printf("about buttons: %v", err)
-	} else {
-		hbox := walk.NewHBoxLayout()
-		_ = buttons.SetLayout(hbox)
-		addHSpacer(hbox, buttons)
-		if closeBtn, err := walk.NewPushButton(buttons); err == nil {
-			closeBtn.SetText("Close")
-			closeBtn.Clicked().Attach(func() { dlg.Close(0) })
-		}
-	}
+	addVSpacer(vbox, dlg)
+
+	addCloseRow(dlg)
 
 	dlg.Show()
 	foreground(dlg)
 }
 
-func (a *App) logoBitmap() walk.Image {
+// logoBitmap decodes the embedded logo and returns it scaled to an edge of
+// edge96dpi 1/96 inch units. The bitmap is rendered at device resolution so it
+// stays sharp on scaled displays; walk draws it back at its 96 DPI size.
+func (a *App) logoBitmap(edge96dpi int) *walk.Bitmap {
 	if len(a.logo) == 0 {
 		return nil
 	}
@@ -188,14 +238,36 @@ func (a *App) logoBitmap() walk.Image {
 		log.Printf("decode logo: %v", err)
 		return nil
 	}
+	dpi := a.mw.DPI()
+	pixels := walk.SizeFrom96DPI(walk.Size{Width: edge96dpi, Height: edge96dpi}, dpi)
+
 	src, err := walk.NewBitmapFromImage(img)
 	if err != nil {
 		log.Printf("convert logo: %v", err)
 		return nil
 	}
-	bmp, err := walk.NewBitmapFromImageWithSize(src, walk.Size{Width: 128, Height: 128})
+	defer src.Dispose()
+
+	bmp, err := walk.NewBitmapWithTransparentPixelsForDPI(pixels, dpi)
 	if err != nil {
+		log.Printf("allocate logo: %v", err)
+		return nil
+	}
+
+	canvas, err := walk.NewCanvasFromImage(bmp)
+	if err != nil {
+		log.Printf("draw logo canvas: %v", err)
+		bmp.Dispose()
+		return nil
+	}
+	defer canvas.Dispose()
+
+	if err := canvas.DrawImageStretchedPixels(src, walk.Rectangle{
+		Width:  pixels.Width,
+		Height: pixels.Height,
+	}); err != nil {
 		log.Printf("scale logo: %v", err)
+		bmp.Dispose()
 		return nil
 	}
 	return bmp
@@ -210,7 +282,7 @@ func (a *App) showSettings() {
 }
 
 func (a *App) buildSettings() {
-	dlg, err := walk.NewDialog(nil) // unowned, see buildInfo
+	dlg, err := walk.NewDialog(nil) // unowned, see buildDevices
 	if err != nil {
 		log.Printf("create settings window: %v", err)
 		a.releaseDialog("settings")
@@ -219,7 +291,8 @@ func (a *App) buildSettings() {
 
 	var closed atomic.Bool
 	dlg.SetTitle("Settings - " + AppName)
-	dlg.SetSize(walk.Size{Width: 450, Height: 400})
+	setWindowIcon(dlg)
+	setDialogMinSize(dlg, walk.Size{Width: 600, Height: 500})
 
 	vbox := walk.NewVBoxLayout()
 	if err := dlg.SetLayout(vbox); err != nil {
@@ -424,9 +497,6 @@ func (a *App) buildSettings() {
 	}
 
 	dlg.Show()
-	if err := dlg.SetSizePixels(walk.Size{Width: 600, Height: 500}); err != nil {
-		log.Printf("settings window size: %v", err)
-	}
 	foreground(dlg)
 
 	go func() {

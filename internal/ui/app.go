@@ -21,7 +21,7 @@ const (
 	Version = "0.1.0"
 	// AppName is the name shown in window titles.
 	AppName = "XBubamon v" + Version
-	// Copyright is shown in the info and about windows.
+	// Copyright is shown in the about window.
 	Copyright = "Copyright (C) 2026 by JARxAI"
 
 	refreshInterval = 60 * time.Second
@@ -42,9 +42,10 @@ type App struct {
 	// during a scan return immediately instead of queueing up.
 	refreshing atomic.Bool
 
-	stateMu sync.Mutex
-	devices []bt.Device
-	display *bt.Device
+	stateMu  sync.Mutex
+	devices  []bt.Device
+	display  *bt.Device
+	lastScan time.Time
 
 	// icons is keyed by battery level. Reusing *walk.Icon values keeps walk's
 	// global icon cache bounded, since it never evicts entries.
@@ -120,6 +121,7 @@ func (a *App) refreshSync() {
 	a.stateMu.Lock()
 	a.devices = devices
 	a.display = display
+	a.lastScan = time.Now()
 	a.stateMu.Unlock()
 
 	for i := range devices {
@@ -244,7 +246,7 @@ func (a *App) buildMenu() error {
 	if err := item("&Refresh", a.Refresh); err != nil {
 		return err
 	}
-	if err := item("Show &Info", a.showInfo); err != nil {
+	if err := item("&Devices", a.showDevices); err != nil {
 		return err
 	}
 	if err := menu.Actions().Add(walk.NewSeparatorAction()); err != nil {
