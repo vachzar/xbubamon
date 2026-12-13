@@ -170,7 +170,10 @@ func (a *App) pickDisplay(devices []bt.Device) *bt.Device {
 }
 
 // bestDevice returns the first device of the allowed set that reports a level,
-// preferring a connected one over a device whose level may be stale.
+// preferring a connected one. A disconnected device is still returned as a
+// fallback so the tooltip can name it, but the tray icon only shows a level for
+// a connected one: a percentage that outlived the connection must not hide the
+// disconnected state.
 func bestDevice(devices []bt.Device, allowed func(bt.Device) bool) *bt.Device {
 	var fallback *bt.Device
 	for i := range devices {
@@ -187,19 +190,26 @@ func bestDevice(devices []bt.Device, allowed func(bt.Device) bool) *bt.Device {
 	return fallback
 }
 
+// trayState decides the level the tray icon shows and its tooltip. Only a
+// connected device yields a level: a reading that outlived the connection must
+// not hide the disconnected icon.
+func trayState(display *bt.Device) (*int, string) {
+	if display == nil {
+		return nil, "No device connected"
+	}
+	switch {
+	case display.Connected && display.Battery != nil:
+		return display.Battery, fmt.Sprintf("%s | %d%%", display.Name, *display.Battery)
+	case display.Connected:
+		return nil, display.Name + " | ?%"
+	default:
+		return nil, display.Name + " | disconnected"
+	}
+}
+
 func (a *App) applyTray() {
 	a.stateMu.Lock()
-	display := a.display
-	var battery *int
-	tooltip := "No device"
-	if display != nil {
-		battery = display.Battery
-		if battery != nil {
-			tooltip = fmt.Sprintf("%s | %d%%", display.Name, *battery)
-		} else {
-			tooltip = display.Name + " | ?%"
-		}
-	}
+	battery, tooltip := trayState(a.display)
 	a.stateMu.Unlock()
 
 	ic := a.iconFor(battery)

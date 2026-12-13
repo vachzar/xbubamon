@@ -102,7 +102,8 @@ The icon is drawn lying on its side, with the cap on the right and the level
 filling from the left. Windows gives every notification area icon a fixed square
 cell (16 px at 100 % scaling, 20 px at 125 %), so the shape cannot be wider than
 tall - drawing it horizontally and edge to edge is what makes it read as a wide
-battery.
+battery. When no connected device reports a level, a bold red cross replaces the
+battery: a cross drawn inside the small battery body would be unreadable.
 
 ### Connected States
 
@@ -116,7 +117,7 @@ battery.
 
 | Icon | Description |
 |------|-------------|
-| Gray battery with red X | Device disconnected |
+| Red cross | No connected device reporting a level |
 
 ## Menu Options
 

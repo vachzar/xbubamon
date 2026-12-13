@@ -40,16 +40,14 @@ const psSolid = 0
 type rgb struct{ r, g, b byte }
 
 var (
-	colBodyDisconnected = rgb{40, 40, 40}
-	colBodyBattery      = rgb{30, 30, 30}
+	colBodyBattery = rgb{30, 30, 30}
 	// The frame is a light grey on purpose: a dark frame disappears into the
 	// dark taskbar, while the dark body keeps the shape readable on a light one.
-	colOutline         = rgb{210, 210, 210}
-	colTipDisconnected = rgb{150, 150, 150}
-	colTipBattery      = rgb{210, 210, 210}
-	colCross           = rgb{255, 50, 50}
-	colGreen           = rgb{0, 200, 0}
-	colYellow          = rgb{255, 200, 0}
+	colOutline    = rgb{210, 210, 210}
+	colTipBattery = rgb{210, 210, 210}
+	colCross      = rgb{255, 50, 50}
+	colGreen      = rgb{0, 200, 0}
+	colYellow     = rgb{255, 200, 0}
 )
 
 // canvas is a 32bpp top-down DIB section plus the memory DC used to draw into
@@ -231,11 +229,11 @@ func Render(battery *int, edge int) *image.RGBA {
 }
 
 func drawDisconnected(c *canvas) {
-	c.outlinedRect(0, 20, 58, 44, 2, colBodyDisconnected, colOutline)
-	c.fillRect(59, 29, 63, 35, colTipDisconnected)
-
-	c.line(6, 23, 52, 41, 5, colCross)
-	c.line(52, 23, 6, 41, 5, colCross)
+	// A cross drawn inside the battery body is unreadable in a 20 px cell: the
+	// strokes merge with the frame and the level area. A bold cross on its own
+	// is what actually reads at that size.
+	c.line(6, 6, 58, 58, 8, colCross)
+	c.line(58, 6, 6, 58, 8, colCross)
 }
 
 func drawBattery(c *canvas, battery int) {
