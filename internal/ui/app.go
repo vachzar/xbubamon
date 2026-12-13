@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lxn/walk"
+	"github.com/lxn/win"
 
 	"github.com/vachzar/xbubamon/internal/bt"
 	"github.com/vachzar/xbubamon/internal/icon"
@@ -47,12 +48,19 @@ type App struct {
 	display  *bt.Device
 	lastScan time.Time
 
-	// icons is keyed by battery level. Reusing *walk.Icon values keeps walk's
-	// global icon cache bounded, since it never evicts entries.
+	// icons is keyed by level and rendered size. Reusing *walk.Icon values keeps
+	// walk's global icon cache bounded, since it never evicts entries.
 	iconsMu   sync.Mutex
-	icons     map[int]*walk.Icon
+	icons     map[iconKey]*walk.Icon
 	dialogsMu sync.Mutex
 	dialogs   map[string]bool
+}
+
+// iconKey identifies a cached tray icon: the level it shows plus the pixel size
+// it was rendered at, so a change of display scaling produces a new icon.
+type iconKey struct {
+	level int
+	edge  int
 }
 
 // New creates the tray icon, performs the first scan and starts the poller.
@@ -68,7 +76,7 @@ func New(mw *walk.MainWindow, store *settings.Store, logo []byte) (*App, error) 
 		settings: store,
 		notifier: notify.New(store),
 		logo:     logo,
-		icons:    make(map[int]*walk.Icon),
+		icons:    make(map[iconKey]*walk.Icon),
 		dialogs:  make(map[string]bool),
 	}
 
@@ -209,10 +217,22 @@ func (a *App) applyTray() {
 }
 
 func (a *App) iconFor(battery *int) *walk.Icon {
-	key := disconnectedKey
+	level := disconnectedKey
 	if battery != nil {
-		key = *battery
+		level = *battery
 	}
+
+	// Rendering at the cell size the notification area uses keeps the icon
+	// crisp: handing it a larger bitmap would make Windows resample it.
+	dpi := a.ni.DPI()
+	if dpi <= 0 {
+		dpi = 96
+	}
+	edge := int(win.GetSystemMetricsForDpi(win.SM_CXSMICON, uint32(dpi)))
+	if edge <= 0 {
+		edge = 16
+	}
+	key := iconKey{level: level, edge: edge}
 
 	a.iconsMu.Lock()
 	defer a.iconsMu.Unlock()
@@ -220,7 +240,7 @@ func (a *App) iconFor(battery *int) *walk.Icon {
 	if ic, ok := a.icons[key]; ok {
 		return ic
 	}
-	ic, err := walk.NewIconFromImageForDPI(icon.Render(battery), 96)
+	ic, err := walk.NewIconFromImageForDPI(icon.Render(battery, edge), dpi)
 	if err != nil {
 		log.Printf("render tray icon: %v", err)
 		return nil

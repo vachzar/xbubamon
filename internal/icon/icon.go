@@ -6,75 +6,65 @@ package icon
 
 import (
 	"image"
+	"math"
 	"syscall"
 	"unsafe"
 )
 
-// Size is the edge length of the generated bitmap, matching the original app.
-const Size = 64
+// designEdge is the edge length of the design grid the shapes are laid out on.
+// The bitmap itself is rendered at the exact size of a notification area cell
+// (16 px at 100 % scaling, 20 px at 125 %), so no resampling blurs the result.
+const designEdge = 64
 
 var (
 	modgdi32  = syscall.NewLazyDLL("gdi32.dll")
 	moduser32 = syscall.NewLazyDLL("user32.dll")
 
-	procCreateCompatibleDC    = modgdi32.NewProc("CreateCompatibleDC")
-	procDeleteDC              = modgdi32.NewProc("DeleteDC")
-	procCreateDIBSection      = modgdi32.NewProc("CreateDIBSection")
-	procSelectObject          = modgdi32.NewProc("SelectObject")
-	procDeleteObject          = modgdi32.NewProc("DeleteObject")
-	procCreateSolidBrush      = modgdi32.NewProc("CreateSolidBrush")
-	procFillRect              = moduser32.NewProc("FillRect")
-	procCreatePen             = modgdi32.NewProc("CreatePen")
-	procCreateFontW           = modgdi32.NewProc("CreateFontW")
-	procMoveToEx              = modgdi32.NewProc("MoveToEx")
-	procLineTo                = modgdi32.NewProc("LineTo")
-	procPolygon               = modgdi32.NewProc("Polygon")
-	procSetTextColor          = modgdi32.NewProc("SetTextColor")
-	procSetBkMode             = modgdi32.NewProc("SetBkMode")
-	procTextOutW              = modgdi32.NewProc("TextOutW")
-	procGetTextExtentPoint32W = modgdi32.NewProc("GetTextExtentPoint32W")
-	procGdiFlush              = modgdi32.NewProc("GdiFlush")
-	procGetDC                 = moduser32.NewProc("GetDC")
-	procReleaseDC             = moduser32.NewProc("ReleaseDC")
+	procCreateCompatibleDC = modgdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC           = modgdi32.NewProc("DeleteDC")
+	procCreateDIBSection   = modgdi32.NewProc("CreateDIBSection")
+	procSelectObject       = modgdi32.NewProc("SelectObject")
+	procDeleteObject       = modgdi32.NewProc("DeleteObject")
+	procCreateSolidBrush   = modgdi32.NewProc("CreateSolidBrush")
+	procFillRect           = moduser32.NewProc("FillRect")
+	procCreatePen          = modgdi32.NewProc("CreatePen")
+	procMoveToEx           = modgdi32.NewProc("MoveToEx")
+	procLineTo             = modgdi32.NewProc("LineTo")
+	procGdiFlush           = modgdi32.NewProc("GdiFlush")
+	procGetDC              = moduser32.NewProc("GetDC")
+	procReleaseDC          = moduser32.NewProc("ReleaseDC")
 )
 
-const (
-	transparentBkMode = 1
-	psSolid           = 0
-	fwNormal          = 400
-	defaultCharset    = 1
-)
+const psSolid = 0
 
 type rgb struct{ r, g, b byte }
 
 var (
 	colBodyDisconnected = rgb{40, 40, 40}
 	colBodyBattery      = rgb{30, 30, 30}
-	colOutline          = rgb{80, 80, 80}
-	colTipDisconnected  = rgb{60, 60, 60}
-	colTipBattery       = rgb{80, 80, 80}
-	colTipOutline       = rgb{100, 100, 100}
-	colCross            = rgb{255, 50, 50}
-	colGreen            = rgb{0, 200, 0}
-	colYellow           = rgb{255, 200, 0}
-	colWhite            = rgb{255, 255, 255}
-	colGrey             = rgb{200, 200, 200}
-	colDragonOutline    = rgb{150, 150, 150}
-	colDragonOutlineOff = rgb{200, 200, 200}
-	colBlack            = rgb{0, 0, 0}
+	// The frame is a light grey on purpose: a dark frame disappears into the
+	// dark taskbar, while the dark body keeps the shape readable on a light one.
+	colOutline         = rgb{210, 210, 210}
+	colTipDisconnected = rgb{150, 150, 150}
+	colTipBattery      = rgb{210, 210, 210}
+	colCross           = rgb{255, 50, 50}
+	colGreen           = rgb{0, 200, 0}
+	colYellow          = rgb{255, 200, 0}
 )
 
-type point struct{ x, y int32 }
-
-// canvas is a 32bpp top-down DIB section plus the memory DC used to draw into it.
+// canvas is a 32bpp top-down DIB section plus the memory DC used to draw into
+// it. Coordinates passed to the drawing methods are in design grid units and are
+// scaled to the bitmap edge.
 type canvas struct {
-	hdc  uintptr
-	hbm  uintptr
-	hOld uintptr
-	bits unsafe.Pointer
+	hdc   uintptr
+	hbm   uintptr
+	hOld  uintptr
+	bits  unsafe.Pointer
+	edge  int32
+	scale float64
 }
 
-func newCanvas() (*canvas, error) {
+func newCanvas(edge int32) (*canvas, error) {
 	screenDC, _, _ := procGetDC.Call(0)
 	if screenDC == 0 {
 		return nil, syscall.GetLastError()
@@ -101,11 +91,11 @@ func newCanvas() (*canvas, error) {
 	}
 	bmi := bitmapInfoHeader{
 		size:      uint32(unsafe.Sizeof(bitmapInfoHeader{})),
-		width:     Size,
-		height:    -Size, // negative height => top-down rows
+		width:     edge,
+		height:    -edge, // negative height => top-down rows
 		planes:    1,
 		bitCount:  32,
-		sizeImage: Size * Size * 4,
+		sizeImage: uint32(edge * edge * 4),
 	}
 
 	var bits unsafe.Pointer
@@ -124,7 +114,14 @@ func newCanvas() (*canvas, error) {
 
 	hOld, _, _ := procSelectObject.Call(hdc, hbm)
 
-	return &canvas{hdc: hdc, hbm: hbm, hOld: hOld, bits: bits}, nil
+	return &canvas{
+		hdc:   hdc,
+		hbm:   hbm,
+		hOld:  hOld,
+		bits:  bits,
+		edge:  edge,
+		scale: float64(edge) / float64(designEdge),
+	}, nil
 }
 
 func (c *canvas) free() {
@@ -134,11 +131,28 @@ func (c *canvas) free() {
 }
 
 func (c *canvas) bytes() []byte {
-	return unsafe.Slice((*byte)(c.bits), Size*Size*4)
+	return unsafe.Slice((*byte)(c.bits), int(c.edge*c.edge*4))
 }
 
-// fillRect fills [x0,y0]-[x1,y1] inclusive with the given colour.
-func (c *canvas) fillRect(x0, y0, x1, y1 int32, col rgb) {
+// px converts a design grid coordinate to a device pixel.
+func (c *canvas) px(v int32) int32 {
+	return int32(math.Round(float64(v) * c.scale))
+}
+
+// pxWidth converts a design grid line width, never collapsing it to nothing.
+func (c *canvas) pxWidth(v int32) int32 {
+	if w := c.px(v); w > 0 {
+		return w
+	}
+	return 1
+}
+
+// fillRectPx fills a device pixel rectangle, both corners inclusive.
+func (c *canvas) fillRectPx(x0, y0, x1, y1 int32, col rgb) {
+	if x1 < x0 || y1 < y0 {
+		return
+	}
+
 	brush, _, _ := procCreateSolidBrush.Call(uintptr(colorRef(col)))
 	defer procDeleteObject.Call(brush)
 
@@ -147,73 +161,25 @@ func (c *canvas) fillRect(x0, y0, x1, y1 int32, col rgb) {
 	procFillRect.Call(c.hdc, uintptr(unsafe.Pointer(&r)), brush)
 }
 
+// fillRect fills [x0,y0]-[x1,y1] inclusive, in design grid units.
+func (c *canvas) fillRect(x0, y0, x1, y1 int32, col rgb) {
+	c.fillRectPx(c.px(x0), c.px(y0), c.px(x1), c.px(y1), col)
+}
+
 func (c *canvas) outlinedRect(x0, y0, x1, y1, width int32, fill, outline rgb) {
-	c.fillRect(x0, y0, x1, y1, outline)
-	if x1-width >= x0+width && y1-width >= y0+width {
-		c.fillRect(x0+width, y0+width, x1-width, y1-width, fill)
-	}
+	px0, py0, px1, py1 := c.px(x0), c.px(y0), c.px(x1), c.px(y1)
+	w := c.pxWidth(width)
+
+	c.fillRectPx(px0, py0, px1, py1, outline)
+	c.fillRectPx(px0+w, py0+w, px1-w, py1-w, fill)
 }
 
 func (c *canvas) line(x0, y0, x1, y1, width int32, col rgb) {
-	pen, _, _ := procCreatePen.Call(psSolid, uintptr(width), uintptr(colorRef(col)))
+	pen, _, _ := procCreatePen.Call(psSolid, uintptr(c.pxWidth(width)), uintptr(colorRef(col)))
 	defer procDeleteObject.Call(pen)
 	old, _, _ := procSelectObject.Call(c.hdc, pen)
-	procMoveToEx.Call(c.hdc, uintptr(x0), uintptr(y0), 0)
-	procLineTo.Call(c.hdc, uintptr(x1), uintptr(y1))
-	procSelectObject.Call(c.hdc, old)
-}
-
-// polygon fills the closed shape and strokes its outline.
-func (c *canvas) polygon(points []point, fill, outline rgb) {
-	brush, _, _ := procCreateSolidBrush.Call(uintptr(colorRef(fill)))
-	defer procDeleteObject.Call(brush)
-	pen, _, _ := procCreatePen.Call(psSolid, 1, uintptr(colorRef(outline)))
-	defer procDeleteObject.Call(pen)
-
-	oldBrush, _, _ := procSelectObject.Call(c.hdc, brush)
-	oldPen, _, _ := procSelectObject.Call(c.hdc, pen)
-	procPolygon.Call(c.hdc, uintptr(unsafe.Pointer(&points[0])), uintptr(len(points)))
-	procSelectObject.Call(c.hdc, oldBrush)
-	procSelectObject.Call(c.hdc, oldPen)
-}
-
-// centeredText draws text centred inside [x0,x1] with its top edge at y.
-func (c *canvas) centeredText(text string, y, x0, x1 int32, col rgb) {
-	face, err := syscall.UTF16PtrFromString("Arial")
-	if err != nil {
-		return
-	}
-	textHeight := int32(-14)
-	font, _, _ := procCreateFontW.Call(
-		uintptr(textHeight), 0, 0, 0, fwNormal, 0, 0, 0,
-		defaultCharset, 0, 0, 0, 0,
-		uintptr(unsafe.Pointer(face)),
-	)
-	defer procDeleteObject.Call(font)
-	old, _, _ := procSelectObject.Call(c.hdc, font)
-
-	procSetBkMode.Call(c.hdc, transparentBkMode)
-	procSetTextColor.Call(c.hdc, uintptr(colorRef(col)))
-
-	utf16, err := syscall.UTF16FromString(text)
-	if err == nil && len(utf16) > 1 {
-		var extent struct{ cx, cy int32 }
-		procGetTextExtentPoint32W.Call(
-			c.hdc,
-			uintptr(unsafe.Pointer(&utf16[0])),
-			uintptr(len(utf16)-1),
-			uintptr(unsafe.Pointer(&extent)),
-		)
-		x := x0 + (x1-x0+1-extent.cx)/2
-		procTextOutW.Call(
-			c.hdc,
-			uintptr(x),
-			uintptr(y),
-			uintptr(unsafe.Pointer(&utf16[0])),
-			uintptr(len(utf16)-1),
-		)
-	}
-
+	procMoveToEx.Call(c.hdc, uintptr(c.px(x0)), uintptr(c.px(y0)), 0)
+	procLineTo.Call(c.hdc, uintptr(c.px(x1)), uintptr(c.px(y1)))
 	procSelectObject.Call(c.hdc, old)
 }
 
@@ -221,11 +187,12 @@ func colorRef(c rgb) uint32 {
 	return uint32(c.r) | uint32(c.g)<<8 | uint32(c.b)<<16
 }
 
-// Render draws the icon. A nil battery means "no device connected".
-func Render(battery *int) *image.RGBA {
-	c, err := newCanvas()
+// Render draws the icon, edge pixels per side. A nil battery means "no device
+// connected".
+func Render(battery *int, edge int) *image.RGBA {
+	c, err := newCanvas(int32(edge))
 	if err != nil {
-		return blank()
+		return blank(edge)
 	}
 	defer c.free()
 
@@ -249,7 +216,7 @@ func Render(battery *int) *image.RGBA {
 
 	procGdiFlush.Call()
 
-	img := image.NewRGBA(image.Rect(0, 0, Size, Size))
+	img := image.NewRGBA(image.Rect(0, 0, edge, edge))
 	for i := 0; i < len(buf); i += 4 {
 		a := byte(255)
 		if buf[i+0] == markB && buf[i+1] == markG && buf[i+2] == markR {
@@ -264,26 +231,11 @@ func Render(battery *int) *image.RGBA {
 }
 
 func drawDisconnected(c *canvas) {
-	c.outlinedRect(4, 4, 60, 60, 2, colBodyDisconnected, colOutline)
-	c.outlinedRect(24, 0, 40, 6, 1, colTipDisconnected, colOutline)
+	c.outlinedRect(0, 20, 58, 44, 2, colBodyDisconnected, colOutline)
+	c.fillRect(59, 29, 63, 35, colTipDisconnected)
 
-	c.line(12, 12, 52, 52, 5, colCross)
-	c.line(52, 12, 12, 52, 5, colCross)
-
-	const dx, dy = int32(19), int32(22)
-	c.polygon([]point{
-		{dx, dy}, {dx + 26, dy}, {dx + 22, dy + 18}, {dx + 4, dy + 18},
-	}, colWhite, colDragonOutlineOff)
-	// Horns.
-	c.polygon([]point{{dx + 2, dy + 2}, {dx + 8, dy + 2}, {dx + 5, dy - 6}}, colWhite, colWhite)
-	c.polygon([]point{{dx + 18, dy + 2}, {dx + 24, dy + 2}, {dx + 21, dy - 6}}, colWhite, colWhite)
-	// Eyes.
-	c.fillRect(dx+6, dy+5, dx+10, dy+9, colBlack)
-	c.fillRect(dx+16, dy+5, dx+20, dy+9, colBlack)
-	// Nose.
-	c.fillRect(dx+8, dy+13, dx+18, dy+16, colWhite)
-	c.fillRect(dx+10, dy+14, dx+12, dy+16, colBlack)
-	c.fillRect(dx+16, dy+14, dx+18, dy+16, colBlack)
+	c.line(6, 23, 52, 41, 5, colCross)
+	c.line(52, 23, 6, 41, 5, colCross)
 }
 
 func drawBattery(c *canvas, battery int) {
@@ -295,8 +247,12 @@ func drawBattery(c *canvas, battery int) {
 		level = 100
 	}
 
-	c.outlinedRect(4, 4, 60, 60, 2, colBodyBattery, colOutline)
-	c.outlinedRect(24, 0, 40, 6, 1, colTipBattery, colTipOutline)
+	// The notification area hands out a square cell (16 px at 100 % scaling,
+	// 20 px at 125 %), so a wider icon is impossible. Lying the battery on its
+	// side, keeping it low and letting the fill run right up to the frame is
+	// what makes it read like the battery glyph Windows itself uses.
+	c.outlinedRect(0, 20, 58, 44, 2, colBodyBattery, colOutline)
+	c.fillRect(59, 29, 63, 35, colTipBattery)
 
 	col := colCross
 	switch {
@@ -305,51 +261,14 @@ func drawBattery(c *canvas, battery int) {
 	case level > 30:
 		col = colYellow
 	}
-	// 48 = the inner height of the body, so a full battery never paints over the
-	// top outline. Same value as the original Pillow renderer.
-	height := 48 * level / 100
-	if height > 0 {
-		c.fillRect(8, 56-int32(height), 56, 56, col)
+	// 52 = the width of the body interior, so the fill starts at the left frame
+	// and never paints over the frame on the cap side.
+	width := 52 * level / 100
+	if width > 0 {
+		c.fillRect(3, 23, 3+int32(width)-1, 41, col)
 	}
-
-	dragon := colWhite
-	outline := colDragonOutline
-	if level <= 50 {
-		dragon = colGrey
-	}
-
-	const dx, dy = int32(18), int32(16)
-	c.polygon([]point{
-		{dx, dy}, {dx + 26, dy}, {dx + 22, dy + 16}, {dx + 4, dy + 16},
-	}, dragon, outline)
-	// Horns.
-	c.polygon([]point{{dx + 2, dy + 2}, {dx + 8, dy + 2}, {dx + 5, dy - 6}}, dragon, dragon)
-	c.polygon([]point{{dx + 18, dy + 2}, {dx + 24, dy + 2}, {dx + 21, dy - 6}}, dragon, dragon)
-	// Eyes.
-	c.fillRect(dx+6, dy+4, dx+10, dy+8, colBlack)
-	c.fillRect(dx+16, dy+4, dx+20, dy+8, colBlack)
-	// Nose.
-	c.fillRect(dx+8, dy+12, dx+18, dy+15, dragon)
-	c.fillRect(dx+10, dy+13, dx+12, dy+15, colBlack)
-	c.fillRect(dx+16, dy+13, dx+18, dy+15, colBlack)
-
-	c.centeredText(itoa(level)+"%", 42, 8, 56, colWhite)
 }
 
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	var b [4]byte
-	i := len(b)
-	for v > 0 {
-		i--
-		b[i] = byte('0' + v%10)
-		v /= 10
-	}
-	return string(b[i:])
-}
-
-func blank() *image.RGBA {
-	return image.NewRGBA(image.Rect(0, 0, Size, Size))
+func blank(edge int) *image.RGBA {
+	return image.NewRGBA(image.Rect(0, 0, edge, edge))
 }

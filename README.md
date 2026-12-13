@@ -9,7 +9,7 @@
 ## Features
 
 - Real-time battery monitoring for Bluetooth speakers/headphones
-- Dynamic system tray icon with dragon design
+- Horizontal battery tray icon: fill length and colour show the level at a glance
 - Multi-device display with user selection
 - Battery notifications at configurable thresholds
 - Auto-refresh every 60 seconds
@@ -98,6 +98,12 @@ published on the `<name> Hands-Free AG` node and read as `DEVPROP_TYPE_BYTE`
 
 ## System Tray Icon
 
+The icon is drawn lying on its side, with the cap on the right and the level
+filling from the left. Windows gives every notification area icon a fixed square
+cell (16 px at 100 % scaling, 20 px at 125 %), so the shape cannot be wider than
+tall - drawing it horizontally and edge to edge is what makes it read as a wide
+battery.
+
 ### Connected States
 
 | Icon | Description |
@@ -110,7 +116,7 @@ published on the `<name> Hands-Free AG` node and read as `DEVPROP_TYPE_BYTE`
 
 | Icon | Description |
 |------|-------------|
-| Gray with red X | Device disconnected |
+| Gray battery with red X | Device disconnected |
 
 ## Menu Options
 
