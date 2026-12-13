@@ -70,10 +70,44 @@ func setDialogMinSize(dlg *walk.Dialog, size walk.Size) {
 	}
 }
 
-// deviceRow is one selectable line in the settings window.
-type deviceRow struct {
-	name string
-	box  *walk.CheckBox
+// deviceTableModel feeds the device table of the settings window. Its checked
+// rows are the devices whose battery the tray icon may show.
+type deviceTableModel struct {
+	walk.TableModelBase
+
+	devices []bt.Device
+	checked map[string]bool
+}
+
+func (m *deviceTableModel) RowCount() int {
+	return len(m.devices)
+}
+
+func (m *deviceTableModel) Value(row, col int) interface{} {
+	d := m.devices[row]
+	switch col {
+	case 0:
+		return d.Name
+	case 1:
+		if d.Battery != nil {
+			return fmt.Sprintf("%d%%", *d.Battery)
+		}
+		return "N/A"
+	default:
+		if d.Connected {
+			return "Connected"
+		}
+		return "Disconnected"
+	}
+}
+
+func (m *deviceTableModel) Checked(row int) bool {
+	return m.checked[m.devices[row].Name]
+}
+
+func (m *deviceTableModel) SetChecked(row int, checked bool) error {
+	m.checked[m.devices[row].Name] = checked
+	return nil
 }
 
 // showDevices opens the report of the devices found by the last scan.
@@ -295,6 +329,11 @@ func (a *App) buildSettings() {
 	setDialogMinSize(dlg, walk.Size{Width: 600, Height: 500})
 
 	vbox := walk.NewVBoxLayout()
+	// Left align the plain widgets: box layouts center anything that cannot
+	// grow, which left the notification check box floating in the middle.
+	if err := vbox.SetAlignment(walk.AlignHNearVNear); err != nil {
+		log.Printf("settings alignment: %v", err)
+	}
 	if err := dlg.SetLayout(vbox); err != nil {
 		log.Printf("settings layout: %v", err)
 	}
@@ -304,22 +343,26 @@ func (a *App) buildSettings() {
 		a.releaseDialog("settings")
 	})
 
-	if l, err := walk.NewLabel(dlg); err == nil {
-		_ = l.SetText("Device Selection")
+	heading := func(text string) {
+		l, err := walk.NewLabel(dlg)
+		if err != nil {
+			log.Printf("settings heading: %v", err)
+			return
+		}
+		_ = l.SetText(text)
 		if f, err := walk.NewFont("Arial", 12, walk.FontBold); err == nil {
 			l.SetFont(f)
 		}
 	}
 
-	var loading *walk.Label
+	heading("Devices")
 	if l, err := walk.NewLabel(dlg); err == nil {
-		loading = l
-		_ = l.SetText("Scanning Bluetooth devices...")
+		_ = l.SetText("Tick the devices whose battery the tray icon may show.")
 		l.SetTextColor(grayText)
 	}
 
 	var showAll *walk.CheckBox
-	var counter *walk.Label
+	var status *walk.Label
 	if top, err := walk.NewComposite(dlg); err != nil {
 		log.Printf("settings toolbar: %v", err)
 	} else {
@@ -331,39 +374,51 @@ func (a *App) buildSettings() {
 		}
 		addHSpacer(hbox, top)
 		if l, err := walk.NewLabel(top); err == nil {
-			counter = l
-			_ = l.SetTextAlignment(walk.AlignFar)
+			status = l
+			_ = l.SetText("Scanning Bluetooth devices...")
 			l.SetTextColor(grayText)
 		}
 	}
 
-	var sv *walk.ScrollView
-	if v, err := walk.NewScrollView(dlg); err != nil {
-		log.Printf("settings list: %v", err)
+	// checked mirrors the user's selection. Keeping entries for devices that are
+	// filtered out of the table stops them from being dropped on save.
+	checked := make(map[string]bool)
+	for _, name := range a.settings.VisibleDevices() {
+		checked[name] = true
+	}
+	model := &deviceTableModel{checked: checked}
+
+	if tv, err := walk.NewTableView(dlg); err != nil {
+		log.Printf("settings table: %v", err)
 	} else {
-		sv = v
-		sv.SetScrollbars(false, true)
-		if err := sv.SetMinMaxSize(
-			walk.Size{Width: 540, Height: 200},
-			walk.Size{Width: 16777215, Height: 16777215},
-		); err != nil {
-			log.Printf("settings list size: %v", err)
+		tv.SetCheckBoxes(true)
+		tv.SetAlternatingRowBG(true)
+		tv.SetLastColumnStretched(true)
+
+		columns := []struct {
+			title string
+			width int
+		}{
+			{"Device", 340},
+			{"Battery", 90},
+			{"Status", 120},
 		}
-		if err := sv.SetAlignment(walk.AlignHNearVNear); err != nil {
-			log.Printf("settings list alignment: %v", err)
+		for _, column := range columns {
+			tvc := walk.NewTableViewColumn()
+			_ = tvc.SetTitle(column.title)
+			_ = tvc.SetWidth(column.width)
+			if err := tv.Columns().Add(tvc); err != nil {
+				log.Printf("settings column: %v", err)
+			}
 		}
-		if err := sv.SetLayout(walk.NewVBoxLayout()); err != nil {
-			log.Printf("settings list layout: %v", err)
+
+		if err := tv.SetModel(model); err != nil {
+			log.Printf("settings table model: %v", err)
 		}
-		_ = vbox.SetStretchFactor(sv, 1)
+		_ = vbox.SetStretchFactor(tv, 1)
 	}
 
-	if l, err := walk.NewLabel(dlg); err == nil {
-		_ = l.SetText("Notifications")
-		if f, err := walk.NewFont("Arial", 12, walk.FontBold); err == nil {
-			l.SetFont(f)
-		}
-	}
+	heading("Notifications")
 
 	var notifyBox *walk.CheckBox
 	if cb, err := walk.NewCheckBox(dlg); err == nil {
@@ -372,7 +427,7 @@ func (a *App) buildSettings() {
 		cb.SetChecked(a.settings.NotificationsEnabled())
 	}
 
-	var saveBtn *walk.PushButton
+	var saveBtn, cancelBtn *walk.PushButton
 	if buttons, err := walk.NewComposite(dlg); err != nil {
 		log.Printf("settings buttons: %v", err)
 	} else {
@@ -383,29 +438,28 @@ func (a *App) buildSettings() {
 			saveBtn = b
 			b.SetText("&Save")
 		}
-		if cancel, err := walk.NewPushButton(buttons); err == nil {
-			cancel.SetText("Cancel")
-			cancel.Clicked().Attach(func() { dlg.Close(0) })
+		if b, err := walk.NewPushButton(buttons); err == nil {
+			cancelBtn = b
+			b.SetText("Cancel")
+			b.Clicked().Attach(func() { dlg.Close(0) })
 		}
 	}
 
-	// checked mirrors the user's selection. Keeping entries for devices that are
-	// filtered out of the list stops them from being dropped on save.
-	checked := make(map[string]bool)
-	for _, name := range a.settings.VisibleDevices() {
-		checked[name] = true
+	// Enter saves, Esc cancels, like the other windows of the system.
+	if saveBtn != nil {
+		if err := dlg.SetDefaultButton(saveBtn); err != nil {
+			log.Printf("settings default button: %v", err)
+		}
+	}
+	if cancelBtn != nil {
+		if err := dlg.SetCancelButton(cancelBtn); err != nil {
+			log.Printf("settings cancel button: %v", err)
+		}
 	}
 
-	var (
-		all  []bt.Device
-		rows []deviceRow
-	)
+	var all []bt.Device
 
 	rebuild := func() {
-		if sv == nil {
-			return
-		}
-
 		shown := all
 		if showAll == nil || !showAll.Checked() {
 			shown = make([]bt.Device, 0, len(all))
@@ -416,58 +470,19 @@ func (a *App) buildSettings() {
 			}
 		}
 
-		sv.SetSuspended(true)
-		defer sv.SetSuspended(false)
-		_ = sv.Children().Clear()
-		rows = rows[:0]
+		model.devices = shown
+		model.PublishRowsReset()
 
-		if len(shown) == 0 {
-			if l, err := walk.NewLabel(sv); err == nil {
-				_ = l.SetText("No connected devices found. Toggle to see all.")
-				l.SetTextColor(grayText)
-			}
+		if status == nil {
 			return
 		}
-
-		for _, d := range shown {
-			name := d.Name
-			row, err := walk.NewComposite(sv)
-			if err != nil {
-				log.Printf("settings row: %v", err)
-				continue
-			}
-			hbox := walk.NewHBoxLayout()
-			_ = row.SetLayout(hbox)
-
-			status := "\u25cb"
-			color := grayText
-			if d.Connected {
-				status = "\u25cf"
-				color = walk.RGB(0x4C, 0xAF, 0x50)
-			}
-			if l, err := walk.NewLabel(row); err != nil {
-				log.Printf("settings device status: %v", err)
-			} else {
-				_ = l.SetText(status)
-				l.SetTextColor(color)
-			}
-
-			box, err := walk.NewCheckBox(row)
-			if err != nil {
-				log.Printf("settings checkbox: %v", err)
-				continue
-			}
-			text := name
-			if d.Battery != nil {
-				text = fmt.Sprintf("%s (%d%%)", name, *d.Battery)
-			}
-			box.SetText(text)
-			box.SetChecked(checked[name])
-			box.Clicked().Attach(func() { checked[name] = box.Checked() })
-			if err := hbox.SetStretchFactor(box, 1); err != nil {
-				log.Printf("settings checkbox layout: %v", err)
-			}
-			rows = append(rows, deviceRow{name: name, box: box})
+		switch {
+		case len(all) == 0:
+			_ = status.SetText("No devices found")
+		case len(shown) == 0:
+			_ = status.SetText("No connected devices - tick the box to see all")
+		default:
+			_ = status.SetText(fmt.Sprintf("%d of %d shown", len(shown), len(all)))
 		}
 	}
 
@@ -512,12 +527,6 @@ func (a *App) buildSettings() {
 				return
 			}
 			all = devices
-			if loading != nil {
-				_ = loading.SetText("")
-			}
-			if counter != nil {
-				_ = counter.SetText(fmt.Sprintf("Found %d devices", len(devices)))
-			}
 			rebuild()
 		})
 	}()
